@@ -2,7 +2,7 @@
    Pages: network first, so anyone online always gets the newest upload; the saved copy is used only when there is no connection.
    Icons and the manifest: saved copy first.
    Only this site's own files are saved. Fonts and satellite tiles from other sites are never stored. */
-const VERSION = "21cdd4c26a52";            // change this whenever index.html changes, so old saved copies are cleared
+const VERSION = "cfe232829277";            // change this whenever index.html changes, so old saved copies are cleared
 const CACHE = "ut-smartmap-" + VERSION;
 const CORE = ["./", "./index.html", "./manifest.webmanifest", "./icon-32.png", "./icon-192.png",
               "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];

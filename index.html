@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-T2BweuuAzGsf3CorsURvb4lNrjeGN2WmUX+yGVYPD9Q=' 'sha256-IJoiAiW7XoxpOM4z+/rhkKj2/lNpqUFcYe0gxB84Hv0=' 'sha256-rjFhhr7TmXuolS/Tz8lLmpKn2YvJoI4edQZ0ddDZ3KY='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://server.arcgisonline.com; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; manifest-src 'self'; worker-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-T2BweuuAzGsf3CorsURvb4lNrjeGN2WmUX+yGVYPD9Q=' 'sha256-IJoiAiW7XoxpOM4z+/rhkKj2/lNpqUFcYe0gxB84Hv0=' 'sha256-n7ZWo/AMYLi/1A4+mlydL0+lAXNizvlyZzX0bCcvPCc='; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://server.arcgisonline.com; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; manifest-src 'self'; worker-src 'self'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#003e7e">
@@ -1949,11 +1949,25 @@ details ol, details ul { padding-left: 18px; margin: 10px 0 0; display: grid; ga
   function stopsOn() { return state.stops.filter(function (x) { return x.p; }); }
   function inputText(which) { var p = state[which], r = state.rooms[which]; return p ? p.name + (r && !p.pin ? " " + r : "") : ""; }
   // Shared links: #from=UH&stop=CL&to=SU%204280. Only exact names or codes are accepted; anything else is ignored.
+  // A point picked on the map (not a building) is shared as @latitude,longitude, e.g. to=@41.65712,-83.61402.
+  // It is accepted only if it lies within walking reach of the campus paths. Live or last GPS positions are never shared.
+  var PIN_RE = /^@(-?\d{1,3}\.\d{1,7}),(-?\d{1,3}\.\d{1,7})$/;
+  function pinFromText(v) {
+    var m = PIN_RE.exec(String(v).trim());
+    if (!m) return null;
+    var lat = +m[1], lng = +m[2], w = E.p([lng, lat]);
+    if (!isFinite(lat) || !isFinite(lng) || !E.snap(w, {})) return null;   // not on Main Campus
+    return makePin(w);
+  }
   function applyHash() {
     var h = String(location.hash || "").slice(1), q;
     if (!h || h.length > 600) return false;
     try { q = new URLSearchParams(h); } catch (e) { return false; }
-    var pick = function (v) { if (!v) return null; var r = resolve(v, true); return r.place ? r : null; };
+    var pick = function (v) {
+      if (!v) return null;
+      var pin = pinFromText(v); if (pin) return { place: pin, room: "" };
+      var r = resolve(v, true); return r.place ? r : null;
+    };
     var F = pick(q.get("from")), B = pick(q.get("to"));
     if (!F && !B) return false;
     if (F) { state.from = F.place; state.rooms.from = F.room; }
@@ -2351,10 +2365,20 @@ details ol, details ul { padding-left: 18px; margin: 10px 0 0; display: grid; ga
   };
   renderStops();
   window.addEventListener("hashchange", function () { if (applyHash()) { $("from").value = inputText("from"); $("to").value = inputText("to"); renderStops(); compute(); } });
-  // Share: a link with A, the stops and B (codes where there are codes). A dropped pin or live location is never put in it.
+  // Share: a link with A, the stops and B (codes where there are codes). A point picked on the map goes in as @lat,lng
+  // (5 decimals, about 1 m). A live or last GPS position is never put in it.
   function shareLink() {
     var parts = [], priv = false;
-    var add = function (k, p, room) { if (!p) return; if (p.pin) { priv = true; return; } parts.push(k + "=" + encodeURIComponent((abbrOf(p) || p.name) + (room ? " " + room : ""))); };
+    var add = function (k, p, room) {
+      if (!p) return;
+      if (p.pin) {
+        if (p.gps) { priv = true; return; }
+        var xy = E.unp(p.pt);
+        parts.push(k + "=@" + xy[1].toFixed(5) + "," + xy[0].toFixed(5));   // digits, "@", "." "," "-" only: safe in a link as is
+        return;
+      }
+      parts.push(k + "=" + encodeURIComponent((abbrOf(p) || p.name) + (room ? " " + room : "")));
+    };
     add("from", state.from, state.rooms.from);
     stopsOn().forEach(function (x) { add("stop", x.p, x.room); });
     add("to", state.to, state.rooms.to);
@@ -2588,33 +2612,75 @@ details ol, details ul { padding-left: 18px; margin: 10px 0 0; display: grid; ga
   function lat2y(lat, n) { var r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n; }
   function x2lon(x, n) { return x / n * 360 - 180; }
   function y2lat(y, n) { return Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI; }
+  // Smooth zooming: while a tile of the current zoom level is still loading, the same spot is drawn from a
+  // coarser tile that is already loaded (stretched), or from the finer tiles left over from zooming out.
+  // New tiles are only asked for once the zoom level has held still for a moment, plus a one-tile margin
+  // around the screen so panning does not show empty edges. A tile that fails is retried twice.
+  var TILE_MAX = 250, tileTries = {}, zHold = { z: null, t: 0 }, tileTimer = 0, viewSig = "", viewT = 0, edgeTimer = 0;
+  function tileGeom(x, y, z) {
+    var n = Math.pow(2, z), gw = E.p([x2lon(x, n), y2lat(y, n)]), ge = E.p([x2lon(x + 1, n), y2lat(y + 1, n)]);
+    return { nw: toScreen(gw), w: (ge[0] - gw[0]) * view.s + 0.5, h: (gw[1] - ge[1]) * view.s + 0.5 };
+  }
+  function paintTile(img, sx, sy, sw, g) {
+    ctx.save(); ctx.translate(g.nw[0], g.nw[1]); ctx.rotate(-view.hdg * Math.PI / 180);
+    ctx.drawImage(img, sx, sy, sw, sw, 0, 0, g.w, g.h);
+    ctx.restore();
+  }
+  function readyTile(z, x, y) { var t = tileCache[base + "/" + z + "/" + x + "/" + y]; return t && t.ok ? t : null; }
+  function requestTile(B, z, x, y) {
+    var key = base + "/" + z + "/" + x + "/" + y;
+    if (tileCache[key]) return;
+    var t = tileCache[key] = { img: new Image(), ok: false };
+    t.img.crossOrigin = "anonymous";
+    t.img.decoding = "async";
+    t.img.onload = function () { t.ok = true; tilesOk++; again(); };
+    t.img.onerror = function () {
+      tilesBad++;
+      if (tilesBad === 7 && tilesOk === 0) { showCredit(); again(); return; }
+      tileTries[key] = (tileTries[key] || 0) + 1;
+      if (tileTries[key] <= 2) setTimeout(function () { if (tileCache[key] === t) { delete tileCache[key]; again(); } }, 3000 * tileTries[key]);
+    };
+    t.img.src = B.url(z, x, y);
+    var keys = Object.keys(tileCache);                         // keep memory bounded on phones: forget the oldest tiles
+    for (var i = 0; keys.length - i > TILE_MAX; i++) if (keys[i].indexOf("/" + z + "/") < 0) delete tileCache[keys[i]];
+  }
   function drawTiles() {
     var B = BASES[base]; if (!B) return false;
     if (tilesBad > 6 && tilesOk === 0) return false;          // tiles can't load here (offline, or blocked): plain map
     var z = Math.round(Math.log(156543.03392 * Math.cos(lat0) * view.s) / Math.LN2);
     z = Math.max(12, Math.min(B.max, z));
+    var now = performance.now();
+    if (zHold.z !== z) zHold = { z: z, t: now };
+    var settled = now - zHold.t > 120 || tilesOk === 0;      // still zooming through levels: don't fetch them yet
+    if (!settled && !tileTimer) tileTimer = setTimeout(function () { tileTimer = 0; again(); }, 140);
     var n = Math.pow(2, z), cs = [toWorld(0, 0), toWorld(W, 0), toWorld(0, H), toWorld(W, H)].map(function (q) { return E.unp(q); });
     var lons = cs.map(function (q) { return q[0]; }), lats = cs.map(function (q) { return q[1]; });
-    var x0 = Math.floor(lon2x(Math.min.apply(null, lons), n)), x1 = Math.floor(lon2x(Math.max.apply(null, lons), n));
-    var y0 = Math.floor(lat2y(Math.max.apply(null, lats), n)), y1 = Math.floor(lat2y(Math.min.apply(null, lats), n));
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 120) return false;
-    var any = false;
+    var vx0 = Math.floor(lon2x(Math.min.apply(null, lons), n)), vx1 = Math.floor(lon2x(Math.max.apply(null, lons), n));
+    var vy0 = Math.floor(lat2y(Math.max.apply(null, lats), n)), vy1 = Math.floor(lat2y(Math.min.apply(null, lats), n));
+    var x0 = vx0 - 1, x1 = vx1 + 1, y0 = vy0 - 1, y1 = vy1 + 1;            // one-tile margin, fetched last
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 160) return false;
+    var any = false, waiting = 0, margin = [];
     for (var x = x0; x <= x1; x++) for (var y = y0; y <= y1; y++) {
-      var key = base + "/" + z + "/" + x + "/" + y, t = tileCache[key];
-      if (!t) {
-        t = tileCache[key] = { img: new Image(), ok: false };
-        var src = B.url(z, x, y);
-        t.img.crossOrigin = "anonymous";
-        t.img.onload = (function (tt) { return function () { tt.ok = true; tilesOk++; again(); }; })(t);
-        t.img.onerror = function () { tilesBad++; if (tilesBad === 7 && tilesOk === 0) { showCredit(); again(); } };
-        t.img.src = src;
+      var t = readyTile(z, x, y), g = tileGeom(x, y, z);
+      if (t) { paintTile(t.img, 0, 0, 256, g); any = true; continue; }
+      var edge = x < vx0 || x > vx1 || y < vy0 || y > vy1;
+      if (edge) margin.push([x, y]);
+      else { waiting++; if (settled) requestTile(B, z, x, y); }
+      for (var k = 1; k <= 4 && z - k >= 12; k++) {            // a coarser tile that is already here
+        var f = Math.pow(2, k), pt = readyTile(z - k, x >> k, y >> k);
+        if (pt) { var sw = 256 / f; paintTile(pt.img, (x - (x >> k) * f) * sw, (y - (y >> k) * f) * sw, sw, g); any = true; break; }
       }
-      if (!t.ok) continue;
-      var gw = E.p([x2lon(x, n), y2lat(y, n)]), ge = E.p([x2lon(x + 1, n), y2lat(y + 1, n)]), nw = toScreen(gw);
-      ctx.save(); ctx.translate(nw[0], nw[1]); ctx.rotate(-view.hdg * Math.PI / 180);
-      ctx.drawImage(t.img, 0, 0, (ge[0] - gw[0]) * view.s + 0.5, (gw[1] - ge[1]) * view.s + 0.5);
-      ctx.restore();
-      any = true;
+      for (var c = 0; c < 4 && z + 1 <= B.max; c++) {          // finer tiles from before zooming out
+        var cx = 2 * x + (c & 1), cy = 2 * y + (c >> 1), ct = readyTile(z + 1, cx, cy);
+        if (ct) { paintTile(ct.img, 0, 0, 256, tileGeom(cx, cy, z + 1)); any = true; }
+      }
+    }
+    // Screen is full: fetch the edges, but only once the map has stopped moving for a moment
+    var sig = [view.cx, view.cy, view.s, view.hdg].join(",");
+    if (sig !== viewSig) { viewSig = sig; viewT = now; }
+    if (settled && !waiting && margin.length) {
+      if (now - viewT > 600) margin.forEach(function (m) { requestTile(B, z, m[0], m[1]); });
+      else if (!edgeTimer) edgeTimer = setTimeout(function () { edgeTimer = 0; again(); }, 650);
     }
     return any;
   }
