@@ -10,8 +10,6 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-</head>
-<body>
 <title>UT SmartMap</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="description" content="Time-aware walking routes across the University of Toledo main campus, from a student GIS project.">
@@ -172,8 +170,8 @@ h1 { margin: 0; }
 #stops:empty { display: none; }
 .leg.stop { grid-template-columns: 32px 1fr auto; }
 .combo { position: relative; }
-.combo input { padding-right: 44px; }
-.combo .cbtn { position: absolute; right: 4px; top: 4px; bottom: 4px; width: 36px; display: grid; place-items: center; border: 0; border-radius: var(--r-control);
+.combo input[role=combobox] { padding-inline-end: 44px; text-overflow: ellipsis; }   /* beats the general .leg input padding, so text never runs under the arrow button (either side in RTL) */
+.combo .cbtn { position: absolute; inset-inline-end: 4px; top: 4px; bottom: 4px; width: 36px; display: grid; place-items: center; border: 0; border-radius: var(--r-control);
                background: transparent; color: var(--muted); cursor: pointer; }
 .combo .cbtn:hover { background: var(--raised); color: var(--ink); }
 .combo .cbtn svg { transition: transform .18s var(--ease); }
@@ -500,6 +498,8 @@ details ol, details ul { padding-left: 18px; margin: 10px 0 0; display: grid; ga
   *, *::before, *::after { transition-property: color, background-color, border-color, box-shadow, opacity, outline-color !important; }
 }
 </style>
+</head>
+<body>
 <script>try { var t = localStorage.getItem("ut-smartmap-theme"); if (t === "light" || t === "dark") { document.documentElement.setAttribute("data-theme", t); document.querySelector('meta[name="color-scheme"]').content = t; } } catch (e) {}</script>
 
 <div class="app">
